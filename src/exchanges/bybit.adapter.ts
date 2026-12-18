@@ -3,6 +3,7 @@ import crypto from "crypto";
 import { IExchangeAdapter, FetchOrderBookParams } from "./exchange.interface";
 import { MarketOrder } from "../engine/math";
 import { ENV } from "../config/env";
+import { getCredentials } from "../config/credentials";
 
 export interface BybitMyAd {
   id: string;
@@ -43,7 +44,21 @@ export class BybitAdapter implements IExchangeAdapter {
   private timeOffset: number = 0;
   private lastTimeSync: number = 0;
   private updateHistory: Map<string, number[]> = new Map();
-  private readonly priceCeilings: Map<string, number> = new Map();
+  // Потолок, о котором сообщила биржа ("higher than X"). Хранится с TTL: рынок
+  // двигается, и вечный потолок блокировал бы обновления до перезапуска.
+  private readonly priceCeilings: Map<string, { price: number; until: number }> =
+    new Map();
+  private readonly CEILING_TTL_MS = 30 * 60 * 1000;
+
+  private getCeiling(adId: string): number | undefined {
+    const entry = this.priceCeilings.get(adId);
+    if (!entry) return undefined;
+    if (entry.until <= Date.now()) {
+      this.priceCeilings.delete(adId);
+      return undefined;
+    }
+    return entry.price;
+  }
   private readonly statusCooldownMs = 5 * 60 * 1000;
   private readonly statusCooldownUntil: Map<string, number> = new Map();
 
@@ -222,15 +237,15 @@ export class BybitAdapter implements IExchangeAdapter {
     recvWindow: string,
     bodyString: string,
   ): string {
-    const prehash = `${timestamp}${ENV.BYBIT_API_KEY}${recvWindow}${bodyString}`;
+    const prehash = `${timestamp}${getCredentials("BYBIT").apiKey}${recvWindow}${bodyString}`;
     return crypto
-      .createHmac("sha256", ENV.BYBIT_API_SECRET)
+      .createHmac("sha256", getCredentials("BYBIT").apiSecret)
       .update(prehash)
       .digest("hex");
   }
 
   public async fetchMyAds(): Promise<BybitMyAd[]> {
-    if (!ENV.BYBIT_API_KEY || !ENV.BYBIT_API_SECRET) {
+    if (!getCredentials("BYBIT").apiKey || !getCredentials("BYBIT").apiSecret) {
       console.warn("⚠️ [Bybit] API ключи не заданы в .env");
       return [];
     }
@@ -247,7 +262,7 @@ export class BybitAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "X-BAPI-API-KEY": ENV.BYBIT_API_KEY,
+            "X-BAPI-API-KEY": getCredentials("BYBIT").apiKey,
             "X-BAPI-TIMESTAMP": timestamp,
             "X-BAPI-RECV-WINDOW": recvWindow,
             "X-BAPI-SIGN": signature,
@@ -295,7 +310,7 @@ export class BybitAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "X-BAPI-API-KEY": ENV.BYBIT_API_KEY,
+            "X-BAPI-API-KEY": getCredentials("BYBIT").apiKey,
             "X-BAPI-TIMESTAMP": timestamp,
             "X-BAPI-RECV-WINDOW": recvWindow,
             "X-BAPI-SIGN": signature,
@@ -315,7 +330,7 @@ export class BybitAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "X-BAPI-API-KEY": ENV.BYBIT_API_KEY,
+            "X-BAPI-API-KEY": getCredentials("BYBIT").apiKey,
             "X-BAPI-TIMESTAMP": timestamp,
             "X-BAPI-RECV-WINDOW": recvWindow,
             "X-BAPI-SIGN": signature,
@@ -339,7 +354,7 @@ export class BybitAdapter implements IExchangeAdapter {
   public async updateAdPrice(adId: string, newPrice: number): Promise<boolean> {
     if (!adId) return false;
 
-    if (!ENV.BYBIT_API_KEY || !ENV.BYBIT_API_SECRET) {
+    if (!getCredentials("BYBIT").apiKey || !getCredentials("BYBIT").apiSecret) {
       console.log(
         `🧪 [DRY-RUN | Bybit] Симуляция смены цены для ордера #${adId} -> ${newPrice.toFixed(2)} UAH`,
       );
@@ -369,7 +384,7 @@ export class BybitAdapter implements IExchangeAdapter {
       return false;
     }
 
-    const knownCeiling = this.priceCeilings.get(adId);
+    const knownCeiling = this.getCeiling(adId);
     if (knownCeiling !== undefined && newPrice > knownCeiling) {
       console.warn(
         `🛑 [Bybit] Ордер #${adId}: ${newPrice.toFixed(2)} выше известного потолка ${knownCeiling.toFixed(2)} UAH. Обновление пропущено, чтобы не снять объявление.`,
@@ -465,7 +480,7 @@ export class BybitAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "X-BAPI-API-KEY": ENV.BYBIT_API_KEY,
+            "X-BAPI-API-KEY": getCredentials("BYBIT").apiKey,
             "X-BAPI-TIMESTAMP": timestamp,
             "X-BAPI-RECV-WINDOW": recvWindow,
             "X-BAPI-SIGN": signature,
@@ -509,7 +524,10 @@ export class BybitAdapter implements IExchangeAdapter {
         const ceilingMatch = errMsg.match(/higher than ([\d.]+)/);
         if (ceilingMatch && ceilingMatch[1]) {
           const maxAllowed = parseFloat(ceilingMatch[1]);
-          this.priceCeilings.set(adId, maxAllowed);
+          this.priceCeilings.set(adId, {
+            price: maxAllowed,
+            until: Date.now() + this.CEILING_TTL_MS,
+          });
           console.log(
             `🎯 [Bybit] Коррекция под потолок биржи: ставим ${maxAllowed.toFixed(2)} UAH`,
           );
@@ -531,79 +549,5 @@ export class BybitAdapter implements IExchangeAdapter {
       );
       return false;
     }
-  }
-
-  public async test(
-    params: FetchOrderBookParams,
-  ): Promise<{ nickName: string; price: number } | null> {
-    const extra = params as FetchOrderBookParams & {
-      competitorNicks?: string[];
-      minPrice?: number;
-      maxPrice?: number;
-    };
-
-    const bybitSide = params.side === "SELL" ? "1" : "0";
-
-    const targetNicks = extra.competitorNicks?.length
-      ? new Set(extra.competitorNicks.map(normalizeNick))
-      : undefined;
-
-    let hightCompetitor: { nickName: string; price: number } | null = null;
-
-    const stop: BybitStopCondition = {
-      ourSide: params.side,
-      nicks: targetNicks,
-      minPrice: extra.minPrice,
-      maxPrice: extra.maxPrice,
-    };
-
-    const isTargetCompetitorInCorridor = (item: any): boolean => {
-      const nick = normalizeNick(item?.nickName);
-      const price = parseFloat(item?.price || "0");
-
-      if (stop.nicks && !stop.nicks.has(nick)) return false;
-      if (!Number.isFinite(price)) return false;
-      if (stop.minPrice !== undefined && price < stop.minPrice) return false;
-      if (stop.maxPrice !== undefined && price > stop.maxPrice) return false;
-      return true;
-    };
-
-    const seenOrderIds = new Set<string>();
-
-    for (let page = 1; page <= this.MAX_SCAN_PAGES; page++) {
-      const items = await this.fetchPageStrict(
-        params.asset,
-        params.fiat,
-        bybitSide,
-        page,
-      );
-
-      if (items === null || items.length === 0) break;
-
-      for (const item of items) {
-        const idStr = String(item.id);
-        if (seenOrderIds.has(idStr)) continue;
-        seenOrderIds.add(idStr);
-
-        if (!isTargetCompetitorInCorridor(item)) continue;
-
-        const price = parseFloat(item.price);
-        if (hightCompetitor === null || price > hightCompetitor.price) {
-          hightCompetitor = {
-            nickName: String(item.nickName || ""),
-            price,
-          };
-        }
-      }
-
-      if (items.length < 300) break;
-    }
-
-    console.log(
-      `📚 [Bybit] Лучший конкурент ${params.asset}/${params.fiat} (${params.side} -> side ${bybitSide}):`,
-      hightCompetitor,
-    );
-
-    return hightCompetitor;
   }
 }

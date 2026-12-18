@@ -1,5 +1,7 @@
 import { prisma } from "../database/prisma";
 import { calculateNewPrice, RuleConfig, MarketOrder } from "./math";
+import { capToOrganicCeiling, findOrganicCeiling } from "./visibility";
+import { ENV } from "../config/env";
 import { BybitAdapter } from "../exchanges/bybit.adapter";
 import { BinanceAdapter } from "../exchanges/binance.adapter";
 import { IExchangeAdapter } from "../exchanges/exchange.interface";
@@ -168,6 +170,15 @@ export class RepricingWorker {
             ? []
             : JSON.parse(rule.allowedPayTimes || "[5,15,30,45,60]");
 
+        // Bybit: потолок видимой выдачи (выше - реклама/скрытые объявления)
+        const visibleCeiling =
+          rule.exchange === "BYBIT"
+            ? findOrganicCeiling(orderBook, {
+                ownAdId: rule.adId,
+                minCluster: ENV.BYBIT_CEILING_CLUSTER,
+              })
+            : null;
+
         const mathConfig: RuleConfig = {
           side: rule.side as "BUY" | "SELL",
           paymentMethod: rule.paymentMethod,
@@ -177,6 +188,8 @@ export class RepricingWorker {
           currentPrice: actualExchangePrice,
           allowedPayTimes,
           matchAllCompetitors: rule.matchAllCompetitors === true,
+          ownAdId: String(rule.adId),
+          visibleCeiling,
           competitors: rule.competitors.map((c: any) => ({
             nickname: c.nickname,
             orderIds: JSON.parse(c.orderIds || "[]"),
@@ -186,10 +199,18 @@ export class RepricingWorker {
         };
 
         const result = calculateNewPrice(orderBook, mathConfig);
+        const visibleTargetPrice = this.applyBybitVisibilityCap(
+          rule,
+          orderBook,
+          result.targetPrice,
+          myOrderInBook !== undefined,
+        );
+        if (visibleTargetPrice === null) continue;
+
         const safeTargetPrice = this.applyBinanceSafetyLimit(
           rules,
           rule,
-          result.targetPrice,
+          visibleTargetPrice,
         );
 
         if (safeTargetPrice === null) continue;
@@ -254,6 +275,52 @@ export class RepricingWorker {
     return undefined;
   }
 
+  /**
+   * Выше потолка органической выдачи Bybit объявление не показывается. Реклама и
+   * скрытые объявления выше потолка не должны тянуть нас за собой (см. visibility.ts).
+   */
+  private applyBybitVisibilityCap(
+    rule: any,
+    orderBook: MarketOrder[],
+    targetPrice: number,
+    isOurAdVisible: boolean,
+  ): number | null {
+    if (rule.exchange !== "BYBIT") return targetPrice;
+
+    const res = capToOrganicCeiling({
+      targetPrice,
+      orderBook,
+      ownAdId: rule.adId,
+      minCluster: ENV.BYBIT_CEILING_CLUSTER,
+      minPrice: rule.minPrice,
+    });
+    if (res.action === "keep") return res.price;
+
+    const key = `${rule.id}|${res.action}|${targetPrice.toFixed(2)}|${res.ceiling.toFixed(2)}`;
+    const firstTime = !this.warnedSafetyConflicts.has(key);
+    if (firstTime) {
+      if (this.warnedSafetyConflicts.size > 500) this.warnedSafetyConflicts.clear();
+      this.warnedSafetyConflicts.add(key);
+    }
+
+    if (res.action === "skip") {
+      if (firstTime) {
+        console.warn(
+          `🛑 [BYBIT] "${rule.name}": потолок выдачи ${res.ceiling.toFixed(2)} ниже нижней границы правила ${rule.minPrice}. Цену не меняем.`,
+        );
+      }
+      return null;
+    }
+
+    if (firstTime) {
+      console.warn(
+        `👁️ [BYBIT] "${rule.name}": цель ${targetPrice.toFixed(2)} выше потолка органической выдачи ${res.ceiling.toFixed(2)}` +
+          `${isOurAdVisible ? "" : " (наше объявление в выдаче не найдено)"} -> ставим ${res.price.toFixed(2)}.`,
+      );
+    }
+    return res.price;
+  }
+
   private applyBinanceSafetyLimit(
     rules: any[],
     rule: any,
@@ -285,6 +352,7 @@ export class RepricingWorker {
 
     const conflictKey = `${rule.id}|${targetPrice.toFixed(2)}|${violating.id}`;
     if (!this.warnedSafetyConflicts.has(conflictKey)) {
+      if (this.warnedSafetyConflicts.size > 500) this.warnedSafetyConflicts.clear();
       this.warnedSafetyConflicts.add(conflictKey);
       console.warn(
         `🛑 [BINANCE] Ордер "${rule.name}" (${targetPrice.toFixed(2)}) конфликтует с "${violating.name}" (>0.5%).`,

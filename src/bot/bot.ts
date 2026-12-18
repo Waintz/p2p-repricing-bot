@@ -1,7 +1,11 @@
 import { Bot, Context, InlineKeyboard, session, SessionFlavor } from "grammy";
 import { ENV } from "../config/env";
 import { prisma } from "../database/prisma";
-import { EXCHANGES, PAY_TIMES } from "../config/constants";
+import { EXCHANGES, ExchangeType, PAY_TIMES } from "../config/constants";
+import {
+  handleCredentialText,
+  registerCredentialHandlers,
+} from "./credentials-menu";
 import { BybitAdapter } from "../exchanges/bybit.adapter";
 import { BinanceAdapter } from "../exchanges/binance.adapter";
 import { OkxAdapter } from "../exchanges/okx.adapter";
@@ -22,6 +26,13 @@ interface SessionData {
       | "COMP_STEP";
     ruleId: number;
     compId?: number;
+  };
+  // Пошаговый ввод API-ключей биржи (см. credentials-menu.ts)
+  awaitingKeys?: {
+    exchange: ExchangeType;
+    step: "KEY" | "SECRET" | "PASSPHRASE";
+    apiKey?: string;
+    apiSecret?: string;
   };
 }
 
@@ -45,6 +56,7 @@ bot.use(async (ctx, next) => {
 
 async function showMainMenu(ctx: BotContext, isEdit = false) {
   ctx.session.awaitingInput = undefined;
+  ctx.session.awaitingKeys = undefined;
   const text =
     "🤖 <b>Панель управления P2P-репрайсингом</b>\n\nВыберите биржу для настройки объявлений:";
 
@@ -56,6 +68,7 @@ async function showMainMenu(ctx: BotContext, isEdit = false) {
     });
     kb.text(`${ex} (Всего: ${count} | 🟢 ${activeCount})`, `ex:${ex}`).row();
   }
+  kb.text("🔑 API ключи", "keys_menu").text("🌐 IP сервера", "server_ip").row();
 
   if (isEdit && ctx.callbackQuery) {
     await ctx
@@ -287,6 +300,8 @@ bot.callbackQuery(/^set_ad_id:(\d+):(\d+)$/, async (ctx) => {
   await ctx.answerCallbackQuery(`✅ Привязано объявление #${adId}`);
   await showRuleCard(ctx, ruleId, true);
 });
+
+registerCredentialHandlers(bot);
 
 bot.command("start", async (ctx) => {
   await showMainMenu(ctx, false);
@@ -707,6 +722,8 @@ bot.callbackQuery(/^ask_input:(.+):(\d+)$/, async (ctx) => {
 });
 
 bot.on("message:text", async (ctx) => {
+  if (await handleCredentialText(ctx)) return;
+
   const input = ctx.session.awaitingInput;
   if (!input) {
     await showMainMenu(ctx, false);
