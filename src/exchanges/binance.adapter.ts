@@ -3,7 +3,6 @@ import crypto from "crypto";
 import { IExchangeAdapter, FetchOrderBookParams } from "./exchange.interface";
 import { MarketOrder } from "../engine/math";
 import { ENV } from "../config/env";
-import { getCredentials } from "../config/credentials";
 import { bot } from "../bot/bot";
 
 export interface BinanceMyAd {
@@ -292,13 +291,13 @@ export class BinanceAdapter implements IExchangeAdapter {
 
   private signQueryString(queryString: string): string {
     return crypto
-      .createHmac("sha256", getCredentials("BINANCE").apiSecret)
+      .createHmac("sha256", ENV.BINANCE_API_SECRET)
       .update(queryString)
       .digest("hex");
   }
 
   public async fetchMyAds(): Promise<BinanceMyAd[]> {
-    if (!getCredentials("BINANCE").apiKey || !getCredentials("BINANCE").apiSecret) {
+    if (!ENV.BINANCE_API_KEY || !ENV.BINANCE_API_SECRET) {
       return [];
     }
 
@@ -316,7 +315,7 @@ export class BinanceAdapter implements IExchangeAdapter {
           { page, rows },
           {
             headers: {
-              "X-MBX-APIKEY": getCredentials("BINANCE").apiKey,
+              "X-MBX-APIKEY": ENV.BINANCE_API_KEY,
               "Content-Type": "application/json",
               clientType: "WEB",
             },
@@ -403,7 +402,7 @@ export class BinanceAdapter implements IExchangeAdapter {
       return false;
     }
 
-    if (!getCredentials("BINANCE").apiKey || !getCredentials("BINANCE").apiSecret) {
+    if (!ENV.BINANCE_API_KEY || !ENV.BINANCE_API_SECRET) {
       console.log(
         `🧪 [DRY-RUN | Binance] Симуляция смены цены для ордера #${adId} -> ${newPrice.toFixed(2)} UAH`
       );
@@ -426,7 +425,7 @@ export class BinanceAdapter implements IExchangeAdapter {
         payload,
         {
           headers: {
-            "X-MBX-APIKEY": getCredentials("BINANCE").apiKey,
+            "X-MBX-APIKEY": ENV.BINANCE_API_KEY,
             "Content-Type": "application/json",
             clientType: "WEB",
           },

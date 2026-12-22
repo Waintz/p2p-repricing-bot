@@ -55,13 +55,3 @@ model Competitor {
 
   @@unique([adRuleId, nickname]) // Защита от дублирования одного и того же ника в одном объявлении
 }
-
-
-// API-ключи бирж, управляются из Telegram-бота (приоритетнее переменных окружения)
-model ApiCredential {
-  exchange   String   @id // "BYBIT" | "BINANCE" | "OKX"
-  apiKey     String // шифруется, если задан CREDENTIALS_SECRET
-  apiSecret  String // шифруется, если задан CREDENTIALS_SECRET
-  passphrase String   @default("") // только OKX
-  updatedAt  DateTime @updatedAt
-}

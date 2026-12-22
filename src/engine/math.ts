@@ -15,14 +15,6 @@ export interface RuleConfig {
   currentPrice?: number | null;
   allowedPayTimes: number[];
   matchAllCompetitors?: boolean;
-  /** ID нашего объявления: себя никогда не перебиваем. */
-  ownAdId?: string;
-  /**
-   * Потолок видимой (органической) выдачи биржи. Конкуренты дороже потолка на
-   * сайте не показываются (скрыты или реклама), за ними не идём: следим за
-   * следующим видимым конкурентом, а если таких нет - уходим на край коридора.
-   */
-  visibleCeiling?: number | null;
   competitors: {
     nickname: string;
     orderIds?: string[];
@@ -88,24 +80,8 @@ export function calculateNewPrice(
   }[] = [];
 
   let matchedByNick = 0;
-  let hiddenAboveCeiling = 0;
-
-  const ownId =
-    rule.ownAdId !== undefined && rule.ownAdId !== ""
-      ? String(rule.ownAdId).trim()
-      : undefined;
-  const ceilingCents =
-    rule.visibleCeiling !== null &&
-    rule.visibleCeiling !== undefined &&
-    Number.isFinite(rule.visibleCeiling)
-      ? Math.round(rule.visibleCeiling * 100)
-      : null;
 
   for (const order of orderBook) {
-    if (ownId !== undefined && String(order.orderId).trim() === ownId) {
-      continue;
-    }
-
     const orderNick = normalizeNick(order.nickName);
     const competitorConfig = activeCompetitorsMap.get(orderNick);
 
@@ -122,12 +98,6 @@ export function calculateNewPrice(
     }
 
     matchedByNick++;
-
-    // Конкурент выше потолка видимой выдачи: покупатели его не видят, не идём за ним
-    if (ceilingCents !== null && Math.round(order.price * 100) > ceilingCents) {
-      hiddenAboveCeiling++;
-      continue;
-    }
 
     // Проверяем фильтр по времени оплаты
     if (
@@ -183,9 +153,7 @@ export function calculateNewPrice(
       rule.currentPrice !== undefined &&
       Number.isFinite(rule.currentPrice);
 
-    // Если все найденные конкуренты скрыты потолком - держать нечего, падаем на край коридора
-    const shouldHoldPrice =
-      matchedByNick - hiddenAboveCeiling > 0 && hasCurrentPrice;
+    const shouldHoldPrice = matchedByNick > 0 && hasCurrentPrice;
 
     const fallbackPrice = shouldHoldPrice
       ? Math.min(rule.maxPrice, Math.max(rule.minPrice, rule.currentPrice!))
@@ -196,9 +164,7 @@ export function calculateNewPrice(
     const reason =
       matchedByNick === 0
         ? `конкуренты не найдены в активном стакане`
-        : matchedByNick === hiddenAboveCeiling
-          ? `все конкуренты (${hiddenAboveCeiling}) выше потолка видимой выдачи ${rule.visibleCeiling}`
-          : `конкуренты найдены (${matchedByNick}), но вне лимитов времени/коридора [${rule.minPrice}..${rule.maxPrice}]`;
+        : `конкуренты найдены (${matchedByNick}), но вне лимитов времени/коридора [${rule.minPrice}..${rule.maxPrice}]`;
 
     return {
       targetPrice: roundPrice(fallbackPrice),

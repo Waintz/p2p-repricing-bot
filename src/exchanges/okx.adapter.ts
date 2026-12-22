@@ -3,7 +3,6 @@ import crypto from "crypto";
 import { IExchangeAdapter, FetchOrderBookParams } from "./exchange.interface";
 import { MarketOrder } from "../engine/math";
 import { ENV } from "../config/env";
-import { getCredentials } from "../config/credentials";
 
 export interface OkxMyAd {
   id: string;
@@ -125,13 +124,13 @@ export class OkxAdapter implements IExchangeAdapter {
   ): string {
     const message = timestamp + method.toUpperCase() + requestPath + body;
     return crypto
-      .createHmac("sha256", getCredentials("OKX").apiSecret || "")
+      .createHmac("sha256", ENV.OKX_API_SECRET || "")
       .update(message)
       .digest("base64");
   }
 
   public async fetchMyAds(): Promise<OkxMyAd[]> {
-    if (!getCredentials("OKX").apiKey || !getCredentials("OKX").apiSecret || !getCredentials("OKX").passphrase) {
+    if (!ENV.OKX_API_KEY || !ENV.OKX_API_SECRET || !ENV.OKX_PASSPHRASE) {
       return [];
     }
 
@@ -147,10 +146,10 @@ export class OkxAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "OK-ACCESS-KEY": getCredentials("OKX").apiKey,
+            "OK-ACCESS-KEY": ENV.OKX_API_KEY,
             "OK-ACCESS-SIGN": sign,
             "OK-ACCESS-TIMESTAMP": timestamp,
-            "OK-ACCESS-PASSPHRASE": getCredentials("OKX").passphrase,
+            "OK-ACCESS-PASSPHRASE": ENV.OKX_PASSPHRASE,
           },
           timeout: 6000,
         },
@@ -185,7 +184,7 @@ export class OkxAdapter implements IExchangeAdapter {
   ): Promise<boolean> {
     if (!adId) return false;
 
-    if (!getCredentials("OKX").apiKey || !getCredentials("OKX").apiSecret || !getCredentials("OKX").passphrase) {
+    if (!ENV.OKX_API_KEY || !ENV.OKX_API_SECRET || !ENV.OKX_PASSPHRASE) {
       console.log(
         `🧪 [DRY-RUN | OKX] Симуляция смены цены ордера #${adId} -> ${newPrice.toFixed(2)} UAH`,
       );
@@ -222,10 +221,10 @@ export class OkxAdapter implements IExchangeAdapter {
         {
           headers: {
             "Content-Type": "application/json",
-            "OK-ACCESS-KEY": getCredentials("OKX").apiKey,
+            "OK-ACCESS-KEY": ENV.OKX_API_KEY,
             "OK-ACCESS-SIGN": sign,
             "OK-ACCESS-TIMESTAMP": timestamp,
-            "OK-ACCESS-PASSPHRASE": getCredentials("OKX").passphrase,
+            "OK-ACCESS-PASSPHRASE": ENV.OKX_PASSPHRASE,
           },
           timeout: 6000,
         },
